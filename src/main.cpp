@@ -4,41 +4,64 @@
 
 LiquidCrystal_I2C lcd(0x27, 16, 2);
 
-int minutes = 0;
-int seconds = 10;
+struct TimerState {
+    int minutes;
+    int seconds;
+};
 
-SemaphoreHandle_t lcd_mutex;
+struct TimerCommand {
+    bool running;
+};
 
-void draw_screen() {
+QueueHandle_t timer_queue;
+QueueHandle_t command_queue;
+
+void draw_screen(TimerState timer) {
     lcd.setCursor(0, 0);
     lcd.print("Timer           ");
 
     lcd.setCursor(0, 1);
 
-    if (minutes < 10) {
+    if (timer.minutes < 10) {
         lcd.print("0");
     }
 
-    lcd.print(minutes);
+    lcd.print(timer.minutes);
     lcd.print(":");
 
-    if (seconds < 10) {
+    if (timer.seconds < 10) {
         lcd.print("0");
     }
 
-    lcd.print(seconds);
+    lcd.print(timer.seconds);
     lcd.print("        ");
 }
 
 void timer_task(void *parameter) {
+    TimerState state = {
+        .minutes = 25,
+        .seconds = 0
+    };
+
+    bool running = true;
+    TimerCommand command;
+
     while (true) {
-        if (seconds == 0) {
-            if (minutes > 0) {
-                minutes--;
-                seconds = 59;
+        if (xQueueReceive(command_queue, &command, 0)) {
+            running = command.running;
+        }
+
+        if (running) {
+            if (state.seconds == 0) {
+                if (state.minutes > 0) {
+                    state.minutes--;
+                    state.seconds = 59;
+                }
+            } else {
+                state.seconds--;
             }
-        } else {
-            seconds--;
+
+            xQueueOverwrite(timer_queue, &state);
         }
 
         vTaskDelay(1000 / portTICK_PERIOD_MS);
@@ -46,13 +69,36 @@ void timer_task(void *parameter) {
 }
 
 void lcd_task(void *parameter) {
+    TimerState state;
+
     while (true) {
-        if (xSemaphoreTake(lcd_mutex, portMAX_DELAY)) {
-            draw_screen();
-            xSemaphoreGive(lcd_mutex);
+        if (xQueueReceive(timer_queue, &state, portMAX_DELAY)) {
+            draw_screen(state);
+        }
+    }
+}
+
+void console_task(void *parameter) {
+    while (true) {
+        if (Serial.available()) {
+            String command = Serial.readStringUntil('\n');
+            command.trim();
+
+            TimerCommand timer_command;
+
+            if (command == "pause") {
+                timer_command.running = false;
+                xQueueOverwrite(command_queue, &timer_command);
+                Serial.println("Timer paused");
+            }
+            else if (command == "resume") {
+                timer_command.running = true;
+                xQueueOverwrite(command_queue, &timer_command);
+                Serial.println("Timer resumed");
+            }
         }
 
-        vTaskDelay(250 / portTICK_PERIOD_MS);
+        vTaskDelay(100 / portTICK_PERIOD_MS);
     }
 }
 
@@ -62,7 +108,8 @@ void setup() {
     lcd.init();
     lcd.backlight();
 
-    lcd_mutex = xSemaphoreCreateMutex();
+    timer_queue = xQueueCreate(1, sizeof(TimerState));
+    command_queue = xQueueCreate(1, sizeof(TimerCommand));
 
     xTaskCreate(
         timer_task,
@@ -76,6 +123,15 @@ void setup() {
     xTaskCreate(
         lcd_task,
         "LCD Task",
+        2048,
+        NULL,
+        1,
+        NULL
+    );
+
+    xTaskCreate(
+        console_task,
+        "Console Task",
         2048,
         NULL,
         1,
