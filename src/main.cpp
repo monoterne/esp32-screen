@@ -4,9 +4,10 @@
 
 LiquidCrystal_I2C lcd(0x27, 16, 2);
 
-int minutes = 25;
-int seconds = 0;
-unsigned long previousMillis = 0;
+int minutes = 0;
+int seconds = 10;
+
+SemaphoreHandle_t lcd_mutex;
 
 void draw_screen() {
     lcd.setCursor(0, 0);
@@ -29,21 +30,8 @@ void draw_screen() {
     lcd.print("        ");
 }
 
-void setup() {
-    Serial.begin(115200);
-
-    lcd.init();
-    lcd.backlight();
-
-    draw_screen();
-}
-
-void loop() {
-    unsigned long currentMillis = millis();
-
-    if (currentMillis - previousMillis >= 1000) {
-        previousMillis = currentMillis;
-
+void timer_task(void *parameter) {
+    while (true) {
         if (seconds == 0) {
             if (minutes > 0) {
                 minutes--;
@@ -53,6 +41,48 @@ void loop() {
             seconds--;
         }
 
-        draw_screen();
+        vTaskDelay(1000 / portTICK_PERIOD_MS);
     }
+}
+
+void lcd_task(void *parameter) {
+    while (true) {
+        if (xSemaphoreTake(lcd_mutex, portMAX_DELAY)) {
+            draw_screen();
+            xSemaphoreGive(lcd_mutex);
+        }
+
+        vTaskDelay(250 / portTICK_PERIOD_MS);
+    }
+}
+
+void setup() {
+    Serial.begin(115200);
+
+    lcd.init();
+    lcd.backlight();
+
+    lcd_mutex = xSemaphoreCreateMutex();
+
+    xTaskCreate(
+        timer_task,
+        "Timer Task",
+        2048,
+        NULL,
+        1,
+        NULL
+    );
+
+    xTaskCreate(
+        lcd_task,
+        "LCD Task",
+        2048,
+        NULL,
+        1,
+        NULL
+    );
+}
+
+void loop() {
+    vTaskDelay(portMAX_DELAY);
 }
